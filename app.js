@@ -7798,7 +7798,7 @@ function inc_statusBadge(status) {
   return '<span style="' + style + ';padding:2px 9px;border-radius:20px;font-size:0.72rem;font-weight:700">' + (status||'') + '</span>';
 }
 
-function inc_actionBtns(c) {
+function inc_actionBtnsBase(c) {
   const role = currentUser.role;
   if (c.status === 'Rejected') {
     return '<span style="font-size:0.73rem;color:var(--red,#ef4444)">' + esc(c.rejectionReason||'') + '</span>';
@@ -9659,4 +9659,37 @@ async function att_saveBulk() {
     if (r && r.success) { closeModalDirect(); toast(r.days + ' day(s) added (' + r.entries + ' entries).' + (r.skipped && r.skipped.length ? ' Skipped (already had punches): ' + r.skipped.join(', ') + '.' : ''), r.skipped && r.skipped.length ? 'warning' : 'success', 9000); att_drawTab(); }
     else { toast((r && r.message) || 'Could not save.', 'error', 6000); if (b) b.disabled = false; }
   } catch (e) { toast('Network error. Check the logs before trying again; nothing is added twice for days that already have punches.', 'error', 8000); if (b) b.disabled = false; } finally { ATT.busy = false; hideLoading(); }
+}
+
+// ── Admin: change the date of an incentive claim (claimed earlier, entered later) ──
+function inc_actionBtns(c) {
+  const base = inc_actionBtnsBase(c);
+  if (!currentUser || currentUser.role !== 'admin' || c.status === 'Rejected' || c.status === 'Voided') return base;
+  const btn = '<button class="inv-btn" style="margin-top:4px" onclick="inc_openDateModal(\'' + esc(c.id) + '\', \'' + esc(inc_claimDay(c)) + '\', \'' + esc(c.invoiceNo) + '\')">Change date</button>';
+  return base + '<div>' + btn + '</div>';
+}
+let inc_dateId = null;
+function inc_openDateModal(id, curDay, orNo) {
+  inc_dateId = id;
+  const today = localDateStr(new Date());
+  openModal(
+    '<div class="modal-title">Change Claim Date</div>' +
+    '<p style="font-size:0.85rem;color:var(--text2);margin-bottom:12px">OR <b>' + esc(orNo) + '</b> is currently dated <b>' + esc(curDay) + '</b>. Use this when it was claimed on another day but entered later, so the daily and monthly reports match. The original date is kept for audit.</p>' +
+    '<div class="field"><label for="inc_date_new">Correct date *</label><input type="date" id="inc_date_new" value="' + esc(curDay) + '" max="' + esc(today) + '" style="width:100%;padding:9px 12px;border:1.5px solid var(--border);border-radius:7px"></div>' +
+    '<div class="field"><label for="inc_date_reason">Reason *</label><input type="text" id="inc_date_reason" maxlength="200" placeholder="e.g. Claimed yesterday, entered today" style="width:100%;padding:9px 12px;border:1.5px solid var(--border);border-radius:7px"></div>' +
+    '<label style="display:flex;gap:8px;align-items:center;font-size:0.85rem;margin:6px 0 4px"><input type="checkbox" id="inc_date_all" checked> Apply to all items of this OR by the same agent</label>' +
+    '<button class="btn btn-primary" id="inc_date_btn" style="width:100%;margin-top:8px" onclick="inc_confirmDate()">Save date</button>'
+  );
+}
+async function inc_confirmDate() {
+  const v = id => ((document.getElementById(id) || {}).value || '').trim();
+  const newDate = v('inc_date_new'), reason = v('inc_date_reason'), all = !!(document.getElementById('inc_date_all') || {}).checked;
+  if (!newDate) { toast('Pick the correct date.', 'error'); return; }
+  if (!reason) { toast('Please enter the reason.', 'error'); return; }
+  const btn = document.getElementById('inc_date_btn'); if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+  try {
+    const res = await gasPost({ action: 'inc_adjustClaimDate', id: inc_dateId, newDate, reason, applyAll: all });
+    if (res && res.success) { toast('Date changed (' + res.updated + ' item' + (res.updated > 1 ? 's' : '') + ').', 'success'); closeModalDirect(); navigateTo('incentives'); }
+    else { toast((res && res.message) || 'Could not change the date.', 'error'); if (btn) { btn.disabled = false; btn.textContent = 'Save date'; } }
+  } catch (e) { toast('Network error. Check the claim before trying again.', 'error'); if (btn) { btn.disabled = false; btn.textContent = 'Save date'; } }
 }
