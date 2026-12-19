@@ -64,6 +64,7 @@ const ROLE_NAV = {
     { id: 'inventoryAudit', icon: '', label: 'Inventory Audit' },
     { id: 'priceChecker',   icon: '', label: 'Price Checker' },
     { id: 'ihAdmin',        icon: '', label: 'In-House Installment' },
+    { id: 'brAdmin',    icon: '', label: 'Branches' },
     { id: 'attAdmin',       icon: '', label: 'Attendance' },
     { id: 'incentives',     icon: '', label: 'Incentives' },
   ],
@@ -759,6 +760,7 @@ function navigateTo(page) {
     priceChecker:   'Price Checker',
     ihAdmin:        'In-House Installment',
     attAdmin:       'Attendance',
+    brAdmin:        'Branches',
     attMy:          'Bundy Clock',
     ihMy:           'Installment Application',
     incentives:     'Incentive Tracker'
@@ -804,6 +806,7 @@ function renderPage(page) {
     priceChecker:   pcx_renderPage,
     ihAdmin:        ih_renderAdmin,
     attAdmin:       att_renderAdmin,
+    brAdmin:        br_renderAdmin,
     attMy:          att_renderMy,
     ihMy:           ih_renderMy,
     incentives:     inc_renderPage,
@@ -3362,7 +3365,7 @@ function openAddCashierModal() {
       <div class="input-row">
         <div class="field" style="grid-column:1/-1">
           <label for="c_branch">Branch <span style="color:var(--text3);font-weight:400">(required for Sales Agent)</span></label>
-          <select id="c_branch" name="c_branch"><option value=''>-- No Branch --</option><option value='Vigan'>Vigan</option><option value='SDO'>SDO</option><option value='San Juan'>San Juan</option><option value='Cabugao1'>Cabugao 1</option><option value='Cabugao2'>Cabugao 2</option><option value='Laoag'>Laoag</option><option value='Candon'>Candon</option><option value='Tagudin'>Tagudin</option><option value='Elyu'>Elyu</option></select>
+          <select id="c_branch" name="c_branch"><option value=''>-- No Branch --</option><option value='Vigan'>Vigan</option><option value='SDO'>SDO</option><option value='San Juan'>San Juan</option><option value='Cabugao1'>Cabugao 1</option><option value='Cabugao2'>Cabugao 2</option><option value='Laoag'>Laoag</option><option value='Candon'>Candon</option><option value='Tagudin'>Tagudin</option><option value='Elyu'>Elyu</option>${br_extraOptions('')}</select>
         </div>
       </div>
     </div>
@@ -3396,7 +3399,7 @@ function openEditCashierModal(id) {
       <div class="input-row">
         <div class="field" style="grid-column:1/-1">
           <label for="c_branch">Branch <span style="color:var(--text3);font-weight:400">(required for Sales Agent)</span></label>
-          <select id="c_branch" name="c_branch"><option value=''>-- No Branch --</option><option value='Vigan' ${c.branch==='Vigan'?'selected':''}>Vigan</option><option value='SDO' ${c.branch==='SDO'?'selected':''}>SDO</option><option value='San Juan' ${c.branch==='San Juan'?'selected':''}>San Juan</option><option value='Cabugao1' ${c.branch==='Cabugao1'?'selected':''}>Cabugao 1</option><option value='Cabugao2' ${c.branch==='Cabugao2'?'selected':''}>Cabugao 2</option><option value='Laoag' ${c.branch==='Laoag'?'selected':''}>Laoag</option><option value='Candon' ${c.branch==='Candon'?'selected':''}>Candon</option><option value='Tagudin' ${c.branch==='Tagudin'?'selected':''}>Tagudin</option><option value='Elyu' ${c.branch==='Elyu'?'selected':''}>Elyu</option></select>
+          <select id="c_branch" name="c_branch"><option value=''>-- No Branch --</option><option value='Vigan' ${c.branch==='Vigan'?'selected':''}>Vigan</option><option value='SDO' ${c.branch==='SDO'?'selected':''}>SDO</option><option value='San Juan' ${c.branch==='San Juan'?'selected':''}>San Juan</option><option value='Cabugao1' ${c.branch==='Cabugao1'?'selected':''}>Cabugao 1</option><option value='Cabugao2' ${c.branch==='Cabugao2'?'selected':''}>Cabugao 2</option><option value='Laoag' ${c.branch==='Laoag'?'selected':''}>Laoag</option><option value='Candon' ${c.branch==='Candon'?'selected':''}>Candon</option><option value='Tagudin' ${c.branch==='Tagudin'?'selected':''}>Tagudin</option><option value='Elyu' ${c.branch==='Elyu'?'selected':''}>Elyu</option>${br_extraOptions(c.branch)}</select>
         </div>
       </div>
 <button class="btn btn-primary" style="width:100%;margin-top:8px" onclick="saveCashier('${id}')">Update User</button>`);
@@ -9692,4 +9695,80 @@ async function inc_confirmDate() {
     if (res && res.success) { toast('Date changed (' + res.updated + ' item' + (res.updated > 1 ? 's' : '') + ').', 'success'); closeModalDirect(); navigateTo('incentives'); }
     else { toast((res && res.message) || 'Could not change the date.', 'error'); if (btn) { btn.disabled = false; btn.textContent = 'Save date'; } }
   } catch (e) { toast('Network error. Check the claim before trying again.', 'error'); if (btn) { btn.disabled = false; btn.textContent = 'Save date'; } }
+}
+
+// ═══════════ BRANCHES: admin-added branches on top of the built-in list ═══════════
+// The built-in arrays above stay as they are. Extra branches are appended to them at run time,
+// so every screen that uses INC_BRANCHES (incentives, attendance, filters) picks them up.
+let BR_EXTRA = [];
+function br_apply(list) {
+  BR_EXTRA = Array.isArray(list) ? list.filter(x => x && x.code) : [];
+  BR_EXTRA.forEach(x => {
+    const i = INC_BRANCHES.indexOf(x.code);
+    if (i < 0) { INC_BRANCHES.push(x.code); INC_BRANCHES_DISP.push(x.display || x.code); }
+    else if (i >= 9) INC_BRANCHES_DISP[i] = x.display || x.code;
+  });
+  br_syncSelects(document);
+}
+function br_extraOptions(selected) {
+  return (BR_EXTRA || []).map(x => '<option value="' + esc(x.code) + '"' + (String(selected || '') === x.code ? ' selected' : '') + '>' + esc(x.display || x.code) + '</option>').join('');
+}
+// add missing extra branches to any hard-coded branch dropdown (sign-up pages, user forms)
+function br_syncSelects(root) {
+  if (!BR_EXTRA.length || !root) return;
+  const sels = root.nodeType === 1 && root.tagName === 'SELECT' ? [root] : Array.from((root.querySelectorAll ? root.querySelectorAll('select') : []));
+  sels.forEach(sel => {
+    if (!Array.from(sel.options).some(o => o.value === 'Elyu')) return;
+    BR_EXTRA.forEach(x => { if (!Array.from(sel.options).some(o => o.value === x.code)) { const o = document.createElement('option'); o.value = x.code; o.textContent = x.display || x.code; sel.appendChild(o); } });
+  });
+}
+async function br_load() {
+  try {
+    const r = await gasRequest({ action: 'br_getList' }, 20000);
+    if (r && r.success) { br_apply(r.data || []); try { localStorage.setItem('ae_br_extra', JSON.stringify(r.data || [])); } catch (e) {} }
+  } catch (e) {}
+}
+(function br_boot() {
+  try { const c = JSON.parse(localStorage.getItem('ae_br_extra') || '[]'); if (Array.isArray(c) && c.length) br_apply(c); } catch (e) {}
+  const go = () => {
+    br_load();
+    try { new MutationObserver(m => { for (const x of m) x.addedNodes && x.addedNodes.forEach(n => { if (n.nodeType === 1) br_syncSelects(n); }); }).observe(document.body, { childList: true, subtree: true }); } catch (e) {}
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
+})();
+async function br_renderAdmin() {
+  const pc = document.getElementById('pageContent');
+  if (!currentUser || currentUser.role !== 'admin') { pc.innerHTML = '<div class="card"><div class="card-title">Access denied</div></div>'; return; }
+  await br_load();
+  const built = INC_BRANCHES.filter(b => !BR_EXTRA.some(x => x.code === b));
+  pc.innerHTML = '<div class="card"><div class="card-title">Add a branch</div>' +
+    '<div style="font-size:13px;opacity:.8;margin-bottom:8px">The new branch appears in sign-up, user accounts, incentives, attendance and the reports. Existing branches are not changed.</div>' +
+    '<div style="display:flex;gap:8px"><input id="brNew" type="text" maxlength="30" placeholder="Branch name, e.g. Bangui" style="' + IH_INP + ';flex:1"><button class="btn btn-primary" id="brAddBtn" onclick="br_add()">Add</button></div></div>' +
+    '<div class="card"><div class="card-title">Branches added by you</div>' + (BR_EXTRA.length ? BR_EXTRA.map(x => '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px dashed var(--border)"><b>' + esc(x.display || x.code) + '</b><button class="btn btn-ghost btn-sm" onclick="br_openRename(\'' + esc(x.code) + '\')">Rename</button></div>').join('') : '<div style="opacity:.7">None yet.</div>') + '</div>' +
+    '<div class="card"><div class="card-title">Built-in branches</div><div style="font-size:13px">' + built.map(b => esc(INC_BRANCHES_DISP[INC_BRANCHES.indexOf(b)] || b)).join(', ') + '</div></div>';
+}
+async function br_add() {
+  const el = document.getElementById('brNew'), v = ((el || {}).value || '').trim();
+  if (!v) { toast('Enter the branch name.', 'error'); return; }
+  const b = document.getElementById('brAddBtn'); if (b) b.disabled = true; showLoading('Adding branch...');
+  try {
+    const r = await gasPost({ action: 'br_save', display: v }, 45000); hideLoading();
+    if (r && r.success) { br_apply(r.data || []); try { localStorage.setItem('ae_br_extra', JSON.stringify(r.data || [])); } catch (e) {} toast('Branch added.', 'success'); br_renderAdmin(); }
+    else { toast((r && r.message) || 'Could not add.', 'error'); if (b) b.disabled = false; }
+  } catch (e) { hideLoading(); toast('Network error. Check the list before adding again.', 'error'); if (b) b.disabled = false; }
+}
+function br_openRename(code) {
+  const x = BR_EXTRA.find(y => y.code === code); if (!x) return;
+  openModal('<div class="modal-title">Rename branch</div><div class="field"><label>Name</label><input id="brRen" type="text" maxlength="30" value="' + esc(x.display || x.code) + '" style="' + IH_INP + '"></div>' +
+    '<div style="font-size:12px;opacity:.7;margin-bottom:8px">Only the name shown on screen changes. Old claims, users and attendance records stay linked to this branch.</div>' +
+    '<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-ghost" onclick="closeModalDirect()">Cancel</button><button class="btn btn-primary" onclick="br_doRename(\'' + esc(code) + '\')">Save</button></div>');
+}
+async function br_doRename(code) {
+  const v = ((document.getElementById('brRen') || {}).value || '').trim(); if (!v) { toast('Enter the name.', 'error'); return; }
+  showLoading('Saving...');
+  try {
+    const r = await gasPost({ action: 'br_save', code, display: v }, 45000); hideLoading();
+    if (r && r.success) { br_apply(r.data || []); try { localStorage.setItem('ae_br_extra', JSON.stringify(r.data || [])); } catch (e) {} closeModalDirect(); toast('Saved.', 'success'); br_renderAdmin(); }
+    else toast((r && r.message) || 'Could not save.', 'error');
+  } catch (e) { hideLoading(); toast('Network error.', 'error'); }
 }
