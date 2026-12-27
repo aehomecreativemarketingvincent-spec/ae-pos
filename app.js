@@ -9458,7 +9458,7 @@ async function bnd_loadStatus() {
     const r = await gasRequest({ action: 'att_getMyStatus' }, 45000);
     if (currentPage !== 'attMy') return;
     if (!r || !r.success) { body.innerHTML = '<div class="card"><div style="color:#c62828">' + esc((r && r.message) || 'Could not load.') + '</div></div>'; return; }
-    BND.st = r; bnd_drawClock();
+    BND.st = r; BND.skew = r.serverNow ? r.serverNow - Date.now() : 0; bnd_drawClock();
   } catch (e) { if (body) body.innerHTML = '<div class="card"><div style="color:#c62828">' + esc(e.message) + '</div><button class="btn btn-primary btn-sm" style="margin-top:8px" onclick="bnd_loadStatus()">Retry</button></div>'; }
 }
 function bnd_drawClock() {
@@ -9485,24 +9485,6 @@ function bnd_gps() {
     let done = false; const t = setTimeout(() => { if (!done) { done = true; res(null); } }, 9000);
     navigator.geolocation.getCurrentPosition(p => { if (!done) { done = true; clearTimeout(t); res({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }); } }, () => { if (!done) { done = true; clearTimeout(t); res(null); } }, { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 });
   });
-}
-async function bnd_punch(type) {
-  if (BND.busy) return;
-  const pinEl = document.getElementById('bndPin'), msg = document.getElementById('bndMsg'), pin = pinEl ? pinEl.value.trim() : '';
-  if (!/^\d{4,6}$/.test(pin)) { if (msg) msg.innerHTML = '<span style="color:#c62828">Enter your 4-6 digit PIN.</span>'; if (pinEl) pinEl.focus(); return; }
-  BND.busy = true; const bi = document.getElementById('bndIn'), bo = document.getElementById('bndOut'); if (bi) bi.disabled = true; if (bo) bo.disabled = true;
-  if (!BND.ref || BND.ref.type !== type) BND.ref = { type, id: 'BND-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) };
-  try {
-    let auth = 'skipped'; const bio = document.getElementById('bndBio');
-    if (bio && bio.checked) { if (msg) msg.textContent = 'Verifying fingerprint / face...'; auth = await att_bioCheck(); }
-    if (msg) msg.textContent = 'Getting location...'; const g = await bnd_gps() || {};
-    showLoading(type === 'IN' ? 'Recording Time In...' : 'Recording Time Out...');
-    const r = await gasPost({ action: 'att_clockSelf', type, pin, lat: g.lat, lng: g.lng, accuracy: g.accuracy, auth, deviceId: att_deviceId(), deviceTime: Date.now(), clientRef: BND.ref.id }, 45000);
-    hideLoading();
-    if (r && r.success) { BND.ref = null; bnd_showSlip(r, type); bnd_loadStatus(); }
-    else { if (msg) msg.innerHTML = '<span style="color:#c62828">' + esc((r && r.message) || 'Could not record.') + '</span>'; if (/Already timed in|no open Time In/.test((r && r.message) || '')) { BND.ref = null; bnd_loadStatus(); } else { if (pinEl) pinEl.value = ''; const s = BND.st; if (bi) bi.disabled = !(s && s.status !== 'In'); if (bo) bo.disabled = !(s && s.status === 'In'); } }
-  } catch (e) { hideLoading(); if (msg) msg.innerHTML = '<span style="color:#c62828">' + esc(e.message) + ' Press again to retry. It will not record twice.</span>'; if (bi) bi.disabled = false; if (bo) bo.disabled = false; }
-  finally { BND.busy = false; }
 }
 function bnd_slipHtml(r, type) {
   const line = (a, b) => '<div class="sl-r"><span>' + a + '</span><b>' + b + '</b></div>';
@@ -9772,3 +9754,158 @@ async function br_doRename(code) {
     else toast((r && r.message) || 'Could not save.', 'error');
   } catch (e) { hideLoading(); toast('Network error.', 'error'); }
 }
+
+// ── Bundy photo: stamped camera (date, time, location), front or back camera ──
+function bnd_nowMs() { return Date.now() + (BND.skew || 0); }
+async function bnd_punch(type) {
+  if (BND.busy || BND.cam) return;
+  const pinEl = document.getElementById('bndPin'), msg = document.getElementById('bndMsg'), pin = pinEl ? pinEl.value.trim() : '';
+  if (!/^\d{4,6}$/.test(pin)) { if (msg) msg.innerHTML = '<span style="color:#c62828">Enter your 4-6 digit PIN.</span>'; if (pinEl) pinEl.focus(); return; }
+  BND.busy = true;
+  try {
+    let auth = 'skipped'; const bio = document.getElementById('bndBio');
+    if (bio && bio.checked) { if (msg) msg.textContent = 'Verifying fingerprint / face...'; auth = await att_bioCheck(); }
+    if (msg) msg.textContent = '';
+    if (!BND.ref || BND.ref.type !== type) BND.ref = { type, id: 'BND-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) };
+    bnd_openCam(type, pin, auth);
+  } finally { BND.busy = false; }
+}
+function bnd_openCam(type, pin, auth) {
+  const s = BND.st || { staff: {}, punches: [] };
+  BND.cam = { type, pin, auth, label: bnd_nextLbl(s.punches, type), name: s.staff.name || '', eid: s.staff.employeeId || '', gps: null, gpsState: 'wait', camState: 'wait', facing: 'user', stream: null, watch: null, canvas: null, upload: null, busy: false, place: '', placeKey: '' };
+  openModal('<div class="modal-title">' + esc(BND.cam.label) + '</div>' +
+    '<div style="font-size:13px;margin-bottom:6px">Location: <span id="bndGpsSt" style="opacity:.85">Getting location...</span></div>' +
+    '<div id="bndCamBox" style="position:relative;background:#111;border-radius:10px;overflow:hidden;min-height:170px;text-align:center">' +
+      '<video id="bndVideo" playsinline autoplay muted style="width:100%;max-height:48vh;display:block"></video>' +
+      '<img id="bndPrev" alt="" style="width:100%;max-height:48vh;object-fit:contain;display:none">' +
+      '<div id="bndCamMsg" style="color:#fff;font-size:12px;padding:8px;position:absolute;left:0;right:0;top:40%">Starting camera...</div>' +
+      '<button type="button" id="bndFlip" class="btn btn-ghost btn-sm" onclick="bnd_camFlip()" style="position:absolute;right:8px;top:8px;background:rgba(255,255,255,.85);display:none">Switch camera</button></div>' +
+    '<div id="bndFallback" style="display:none;margin-top:8px"><input id="bndFile" type="file" accept="image/*" capture="environment" style="display:none" onchange="bnd_onFile(this)">' +
+      '<button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById(\'bndFile\').click()">Take photo with the phone camera app</button> ' +
+      '<button type="button" class="btn btn-ghost btn-sm" onclick="bnd_send(true)">Continue without photo</button>' +
+      '<div style="font-size:12px;opacity:.75;margin-top:4px">Without a photo your punch is still recorded, but the Admin will see it flagged "No photo".</div></div>' +
+    '<div id="bndProg" style="font-size:13px;margin:8px 0;min-height:18px"></div>' +
+    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px"><button class="btn btn-ghost" id="bndCancel" onclick="bnd_camClose()">Cancel</button>' +
+      '<button class="btn btn-ghost" id="bndRetake" onclick="bnd_retake()" style="display:none">Retake</button>' +
+      '<button class="btn btn-primary" id="bndShot" onclick="bnd_shot()" disabled>Take photo</button>' +
+      '<button class="btn btn-primary" id="bndUse" onclick="bnd_send(false)" style="display:none">Use photo and record</button></div>');
+  bnd_gpsStart(); bnd_camStart();
+}
+function bnd_camStop() { const c = BND.cam; if (!c) return; try { if (c.stream) c.stream.getTracks().forEach(t => t.stop()); } catch (e) {} c.stream = null; try { if (c.watch != null && navigator.geolocation) navigator.geolocation.clearWatch(c.watch); } catch (e) {} c.watch = null; }
+function bnd_camClose() { bnd_camStop(); BND.cam = null; closeModalDirect(); }
+function bnd_upd() { const c = BND.cam, b = document.getElementById('bndShot'); if (!c || !b) return; b.disabled = c.busy || c.gpsState === 'wait' || c.camState !== 'ok'; }
+function bnd_gpsStart() {
+  const c = BND.cam, st = () => document.getElementById('bndGpsSt'); if (!c) return;
+  if (!navigator.geolocation) { c.gpsState = 'fail'; if (st()) st().innerHTML = '<span style="color:#c62828">Location is not available on this device (will be flagged)</span>'; bnd_upd(); return; }
+  const timer = setTimeout(() => { if (BND.cam === c && c.gpsState === 'wait') { c.gpsState = 'fail'; if (st()) st().innerHTML = '<span style="color:#c62828">No location yet. You can still continue, but it will be flagged. Turn on Location and Precise / High accuracy in your phone settings.</span>'; bnd_upd(); } }, 20000);
+  c.watch = navigator.geolocation.watchPosition(p => {
+    if (BND.cam !== c) return; clearTimeout(timer);
+    if (!c.gps || p.coords.accuracy <= c.gps.accuracy + 1) c.gps = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy };   // keep the best reading
+    c.gpsState = 'ok'; const a = Math.round(c.gps.accuracy);
+    if (st()) st().innerHTML = '<span style="color:' + (a > 100 ? '#b45309' : '#2e7d32') + ';font-weight:700">' + (a > 100 ? 'Weak signal' : 'Found') + '</span> (accuracy about ' + a + ' m)' + (a > 100 ? '<div style="font-size:12px">Wait a few seconds or step near a window. A weak signal is flagged for the Admin.</div>' : '');
+    bnd_place(c); bnd_upd();
+  }, e => {
+    if (BND.cam !== c) return; clearTimeout(timer); if (c.gps) return;
+    c.gpsState = 'fail'; if (st()) st().innerHTML = '<span style="color:#c62828">' + (e && e.code === 1 ? 'Location is blocked. Allow Location for this app in your phone / browser settings.' : 'Could not get location.') + ' It will be flagged.</span>'; bnd_upd();
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+}
+// best-effort place name (needs internet); the stamp still has the coordinates if this fails
+async function bnd_place(c) {
+  if (!c.gps) return; const key = c.gps.lat.toFixed(3) + ',' + c.gps.lng.toFixed(3); if (c.placeKey === key) return; c.placeKey = key;
+  try {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 3500);
+    const r = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&lat=' + c.gps.lat + '&lon=' + c.gps.lng, { signal: ctrl.signal, headers: { 'Accept': 'application/json' } });
+    clearTimeout(t); const j = await r.json(); const a = j && j.address || {};
+    const nm = [a.road || a.neighbourhood || a.suburb, a.village || a.town || a.city || a.municipality].filter(Boolean).join(', ') || (j && j.display_name ? String(j.display_name).split(',').slice(0, 3).join(',') : '');
+    if (BND.cam === c) c.place = nm;
+  } catch (e) {}
+}
+async function bnd_camStart() {
+  const c = BND.cam, msg = () => document.getElementById('bndCamMsg'); if (!c) return;
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('Camera preview is not supported here.');
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: c.facing, width: { ideal: 1280 } }, audio: false });
+    if (BND.cam !== c || !document.getElementById('bndVideo')) { stream.getTracks().forEach(t => t.stop()); return; }
+    c.stream = stream; const v = document.getElementById('bndVideo'); v.srcObject = stream; try { await v.play(); } catch (e) {}
+    c.camState = 'ok'; if (msg()) msg().style.display = 'none'; const f = document.getElementById('bndFlip'); if (f) f.style.display = 'block'; bnd_upd();
+  } catch (e) {
+    if (BND.cam !== c) return; c.camState = 'fail';
+    if (msg()) msg().textContent = 'The camera could not start (' + (e && e.message ? e.message : 'blocked') + '). Allow Camera for this app, or use the options below.';
+    const fb = document.getElementById('bndFallback'); if (fb) fb.style.display = 'block'; bnd_upd();
+  }
+}
+async function bnd_camFlip() {
+  const c = BND.cam; if (!c || c.busy) return;
+  try { if (c.stream) c.stream.getTracks().forEach(t => t.stop()); } catch (e) {} c.stream = null; c.camState = 'wait'; c.facing = c.facing === 'user' ? 'environment' : 'user';
+  const m = document.getElementById('bndCamMsg'); if (m) { m.style.display = 'block'; m.textContent = 'Switching camera...'; } bnd_upd(); bnd_camStart();
+}
+function bnd_stamp(src, w, h) {
+  const sc = Math.min(1, 1000 / Math.max(w, h)), W = Math.max(1, Math.round(w * sc)), H = Math.max(1, Math.round(h * sc));
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const x = cv.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, W, H); x.drawImage(src, 0, 0, W, H);
+  const c = BND.cam, g = c.gps, d = new Date(bnd_nowMs());
+  const dateTxt = d.toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: '2-digit', timeZone: 'Asia/Manila' }), timeTxt = d.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Manila' });
+  const lines = [c.name + ' (' + c.eid + ')  -  ' + c.label.toUpperCase(), dateTxt + '  ' + timeTxt];
+  if (c.place) lines.push(c.place);
+  lines.push(g ? 'Lat ' + g.lat.toFixed(5) + '  Lng ' + g.lng.toFixed(5) + '  (+/-' + Math.round(g.accuracy) + ' m)' : 'Location not available');
+  const fs = Math.max(13, Math.round(W / 32)), pad = Math.round(fs * 0.6), bh = pad * 2 + fs * 1.25 * lines.length;
+  x.fillStyle = 'rgba(0,0,0,0.62)'; x.fillRect(0, H - bh, W, bh); x.fillStyle = '#fff'; x.font = 'bold ' + fs + 'px sans-serif'; x.textBaseline = 'top';
+  lines.forEach((t, i) => x.fillText(t, pad, H - bh + pad + i * fs * 1.25, W - pad * 2));
+  return cv;
+}
+function bnd_showPreview(cv) {
+  const c = BND.cam; if (!c) return; c.canvas = cv; bnd_camStop();
+  const p = document.getElementById('bndPrev'), v = document.getElementById('bndVideo'), m = document.getElementById('bndCamMsg'), f = document.getElementById('bndFlip');
+  if (p) { p.src = cv.toDataURL('image/jpeg', 0.85); p.style.display = 'block'; } if (v) v.style.display = 'none'; if (m) m.style.display = 'none'; if (f) f.style.display = 'none';
+  const sh = document.getElementById('bndShot'), rt = document.getElementById('bndRetake'), us = document.getElementById('bndUse'), fb = document.getElementById('bndFallback');
+  if (sh) sh.style.display = 'none'; if (rt) rt.style.display = ''; if (us) us.style.display = ''; if (fb) fb.style.display = 'none';
+}
+function bnd_shot() {
+  const c = BND.cam, v = document.getElementById('bndVideo'); if (!c || c.busy) return;
+  if (!v || !v.videoWidth) { toast('The camera is not ready yet.', 'error'); return; }
+  bnd_showPreview(bnd_stamp(v, v.videoWidth, v.videoHeight));
+}
+function bnd_onFile(input) {
+  const f = input.files && input.files[0]; input.value = ''; if (!f || !BND.cam) return;
+  const img = new Image(), url = URL.createObjectURL(f);
+  img.onload = () => { URL.revokeObjectURL(url); bnd_showPreview(bnd_stamp(img, img.naturalWidth, img.naturalHeight)); };
+  img.onerror = () => { URL.revokeObjectURL(url); toast('Could not read the photo. Try again.', 'error'); };
+  img.src = url;
+}
+function bnd_retake() {
+  const c = BND.cam; if (!c || c.busy) return; c.canvas = null; c.upload = null; c.camState = 'wait';
+  const p = document.getElementById('bndPrev'), v = document.getElementById('bndVideo'), m = document.getElementById('bndCamMsg');
+  if (p) p.style.display = 'none'; if (v) v.style.display = 'block'; if (m) { m.style.display = 'block'; m.textContent = 'Starting camera...'; }
+  const sh = document.getElementById('bndShot'), rt = document.getElementById('bndRetake'), us = document.getElementById('bndUse');
+  if (sh) sh.style.display = ''; if (rt) rt.style.display = 'none'; if (us) us.style.display = 'none';
+  bnd_gpsRestartIfNeeded(); bnd_upd(); bnd_camStart();
+}
+function bnd_gpsRestartIfNeeded() { const c = BND.cam; if (c && c.watch == null) { c.gpsState = c.gps ? 'ok' : 'wait'; bnd_gpsStart(); } }
+async function bnd_send(noPhoto) {
+  const c = BND.cam; if (!c || c.busy) return;
+  if (!noPhoto && !c.canvas) { toast('Take the photo first.', 'error'); return; }
+  c.busy = true; const prog = document.getElementById('bndProg'), us = document.getElementById('bndUse'), cn = document.getElementById('bndCancel'); if (us) us.disabled = true; if (cn) cn.disabled = true;
+  try {
+    if (!noPhoto && !c.upload) {
+      ih_setProg(prog, 'Preparing photo...', 5);
+      const blob = await new Promise(r => c.canvas.toBlob(r, 'image/jpeg', 0.85)); if (!blob) throw new Error('Could not process the photo.');
+      const b64 = await ih_compress(new File([blob], 'bundy.jpg', { type: 'image/jpeg' }));
+      c.upload = await ih_uploadProof(b64, (d, t) => ih_setProg(prog, 'Uploading photo ' + d + ' of ' + t + '...', 10 + Math.round(80 * d / t)));
+    }
+    ih_setProg(prog, 'Recording ' + c.label + '...', 95);
+    const g = c.gps || {};
+    const r = await gasPost({ action: 'att_clockSelf', type: c.type, pin: c.pin, lat: g.lat, lng: g.lng, accuracy: g.accuracy, auth: c.auth, deviceId: att_deviceId(), deviceTime: Date.now(), uploadId: c.upload ? c.upload.uploadId : undefined, chunks: c.upload ? c.upload.total : undefined, clientRef: BND.ref.id }, 60000);
+    if (r && r.success) { const type = c.type; BND.ref = null; bnd_camStop(); BND.cam = null; bnd_showSlip(r, type); bnd_loadStatus(); return; }
+    const m = (r && r.message) || 'Could not record.';
+    if (/PIN/.test(m) || /Already timed in|no open Time In|disabled|not set up/.test(m)) {   // go back to the clock page with the message
+      bnd_camStop(); BND.cam = null; closeModalDirect(); const mm = document.getElementById('bndMsg'); if (mm) mm.innerHTML = '<span style="color:#c62828">' + esc(m) + '</span>'; const pe = document.getElementById('bndPin'); if (pe) pe.value = '';
+      if (/Already timed in|no open Time In/.test(m)) { BND.ref = null; bnd_loadStatus(); } return;
+    }
+    if (prog) prog.innerHTML = '<span style="color:#c62828">' + esc(m) + '</span>';
+  } catch (e) {
+    if (prog) prog.innerHTML = '<span style="color:#c62828">' + esc(e.message) + ' Press the button to retry. It will not record twice.</span>';
+  }
+  c.busy = false; if (us) us.disabled = false; if (cn) cn.disabled = false;
+}
+(function () {   // release the camera and GPS when the window is closed in any way
+  try { new MutationObserver(() => { const ov = document.getElementById('modalOverlay'); if (BND.cam && (!document.getElementById('bndVideo') && !document.getElementById('bndPrev') || (ov && ov.classList.contains('hidden')))) { bnd_camStop(); BND.cam = null; } }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] }); } catch (e) {}
+})();
